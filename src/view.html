@@ -1,0 +1,915 @@
+<!-- Copyright (C) 2026 ApricotLemonTea -->
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+
+<main v-if="!ready">
+  <section>{{ error||tr('正在读取本地数据…') }}</section>
+</main>
+<template v-else>
+  <header :inert="!!dialog">
+    <nav>
+      <strong><img src="diary.ico" width="36" height="36" alt="">{{ tr('日记') }}</strong>
+      <button
+        v-for="(t,i) in tabs"
+        v-show="i!==1 || showBalanceOverview"
+        :key="i"
+        :class="{selected:tab===i,primary:i===6}"
+        @click="(i!==tab||i===5)&&navigate(i)"
+      >{{ i===6?'＋  ':'' }}{{ tr(t) }}</button>
+    </nav>
+  </header>
+  <main :inert="!!dialog">
+    <div class="title">
+      <h1>{{ tr(tabs[tab]) }}</h1>
+      <template v-if="tab===6">
+        <div class="day-picker">
+          <button :aria-label="tr('前一天')" :disabled="date==='2000-01-01'" @click="shiftDay(-1)">‹</button>
+          <div class="record-date" :title="tr('选择日期')" @mousedown.prevent @click.prevent="picker.open">
+            <input type="date" :title="tr('选择日期')" :aria-label="tr('记录日期')"
+                   @keydown.enter.prevent="picker.open" @keydown.alt.down.prevent="picker.open"
+                   :value="date" min="2000-01-01" max="2099-12-31"
+                   @change="switchDate($event.target)">
+            <svg class="date-icon" aria-hidden="true" width="24" height="24" viewBox="0 0 24 24"
+                 fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <rect x="3" y="5" width="18" height="16" rx="2"/>
+              <path d="M7 3v4M17 3v4M3 10h18M8 14h.1M12 14h.1M16 14h.1M8 17h.1M12 17h.1"/>
+            </svg>
+            <span class="record-weekday" aria-live="polite"
+                  :class="{rest:form.diary.restDay || [0,6].includes(new Date(date+'T12:00').getDay())}">
+              {{ language === 'en' ? weekday(date, true) + '.' : weekday(date) }}
+            </span>
+          </div>
+          <button :aria-label="tr('后一天')" :disabled="date==='2099-12-31'" @click="shiftDay(1)">›</button>
+          <span v-if="date===today" class="today-badge">{{ tr('今天') }}</span>
+        </div>
+        <small>{{ db[date]?tr('修改记录'):tr('新记录') }}{{ dirty?' · '+tr('未保存'):'' }}</small>
+        <span class="push"></span>
+        <button @click="returnFromEditor()" :disabled="busy">{{ tr('返回') }}</button>
+        <button class="primary save-record" aria-keyshortcuts="Control+s" title="Ctrl+S" @click="save" :disabled="busy">{{ tr('保存记录') }}</button>
+      </template>
+      <template v-else-if="tab>0&&tab<5">
+        <span class="push"></span>
+        <details v-for="menu in filterMenus" class="filter-menu" name="filters" @toggle="placeFilter"
+                 :key="tab+menu.title" :data-filter="menu.title">
+          <summary :aria-label="tr(menu.title)" :class="{chosen:menu.selected.length}">
+            <span>{{ menu.caption }}</span>
+          </summary>
+          <div class="filter-options" :class="{'category-filter':menu.title==='类别'}">
+            <button @click="menu.selected.splice(0)" :aria-pressed="!menu.selected.length">
+              {{ tr(menu.all) }}
+            </button>
+            <label v-for="item in menu.options" :key="item.id"
+                   :class="{'child-option':menu.title==='类别' && parentName(item.id)}">
+              <input type="checkbox" :value="item.id" :checked="menu.selected.includes(item.id)"
+                     @change="toggleFilter(menu.selected,item.id)">
+              <span v-if="menu.title==='日记标签'" class="tag-color" :style="tagStyle(item.id)">{{ item.name }}</span>
+              <span v-else-if="menu.title==='类别'" class="category-badge" :title="parentName(item.id)" :style="categoryStyles(item.id)">{{ item.name }}</span>
+              <span v-else>{{ item.name }}</span>
+            </label>
+          </div>
+        </details>
+        <details v-if="tab!==3" class="column-menu" name="filters" @toggle="placeFilter" :key="'columns'+tab">
+          <summary>{{ tr('列设置') }}</summary>
+          <div class="filter-options">
+            <button :disabled="busy" @click="saveLayout({widths:{},hidden:[]})">{{ tr('显示全部并恢复默认列宽') }}</button>
+            <label v-for="a in columnOptions" :key="a.id">
+              <input type="checkbox" :checked="columnIds.includes(a.id)"
+                     :disabled="busy || requiredColumn===a.id"
+                     @change="toggleColumn(a.id)">
+              {{ columnName(a) }}
+            </label>
+          </div>
+        </details>
+        <button class="clear-filters" :disabled="!filterMenus.some(menu => menu.selected.length)"
+                @click="clearFilters">{{ tr('清除筛选') }}</button>
+      </template>
+      <small class="push" v-else-if="!tab">{{ fullDate(today) }}</small>
+    </div>
+    <template v-if="!tab">
+      <div class="stats">
+        <button @click="navigate(6,latest)">{{ tr('当前余额') }} <small v-if="latest"> · {{ latest }}</small>
+          <b>{{ latest?money(balance(db[latest])):'—' }}</b>
+        </button>
+        <button @click="openMonth(diningCategories)" :disabled="!diningCategories.length">{{ tr('本月饮食支出') }}<b>{{ money(monthDining) }}</b>
+        </button>
+        <button @click="openMonth()">{{ tr('本月收支') }}<b :class="{profit:monthNet>0,loss:monthNet<0}">{{ monthNet>0?'+':monthNet<0?'-':'' }}¥{{ num(Math.abs(monthNet)) }}</b>
+        </button>
+      </div>
+      <div class="home">
+        <section class="trend">
+          <div class="trend-head">
+            <div class="chart-switch">
+              <button :aria-pressed="!showShare" @click="showShare=false">{{ tr('余额图表') }}</button>
+              <button :aria-pressed="showShare" @click="showShare=true">{{ tr('月度支出') }}</button>
+            </div>
+            <div v-if="showShare" class="share-month">
+              <button :aria-label="tr('上个月')" :disabled="!shareMonth || shareMonth==='2000-01'" @click="shiftShareMonth(-1)">‹</button>
+              <input type="month" :title="tr('选择月份')" @mousedown.prevent @click.prevent="picker.open" @keydown.enter.prevent="picker.open" @keydown.alt.down.prevent="picker.open" :aria-label="tr('支出月份')" min="2000-01" max="2099-12" v-model="shareMonth">
+              <button :aria-label="tr('下个月')" :disabled="!shareMonth || shareMonth==='2099-12'" @click="shiftShareMonth(1)">›</button>
+            </div>
+            <div v-else class="trend-ranges">
+              <button v-for="n in [7,30,90,365,0,-1]" :key="n" :aria-pressed="preset===n"
+                      @click="selectRange(n)">{{ n>0?tr('{0}天',n):n===0?tr('全部'):tr('自定义') }}</button>
+            </div>
+          </div>
+          <template v-if="showShare">
+            <div v-if="shares.hasEntries" class="breakdown">
+              <div class="donut">
+                <svg viewBox="0 0 100 100" :aria-label="shareMonth+' '+tr('月度支出')">
+                  <circle v-if="!shares.sectors.length" cx="50" cy="50" r="42.5" stroke="var(--line)" />
+                  <path v-for="part in shares.sectors" :key="part.name" :d="part.path"
+                        :stroke="part.fill" @click="openMonth(part.filters,shareMonth)">
+                    <title>{{ part.filters.length===1&&!part.filters[0]?tr('未分类'):part.name }}　{{ money(part.amount) }}</title>
+                  </path>
+                </svg>
+                <button :disabled="!shares.parts.length" @click="openMonth(shares.filters,shareMonth)">
+                  <time class="share-period" :datetime="shareMonth">{{ shareMonth }}</time>
+                  <small>{{ tr('本月支出合计') }}</small><b>{{ money(shares.total) }}</b>
+                </button>
+              </div>
+              <div class="share-list">
+                <button v-for="part in shares.parts" :key="part.name" class="share-item"
+                        @click="openMonth(part.filters,shareMonth)">
+                  <span :style="{background:part.fill}"></span>
+                  <span>{{ part.filters.length===1&&!part.filters[0]?tr('未分类'):part.name }}</span>
+                  <b>{{ money(part.amount) }}</b>
+                  <small>{{ part.percent }}</small>
+                </button>
+                <small v-if="shares.hasNegative">{{ tr('占比仅按合计为正的类别计算') }}</small>
+                <button class="share-net" @click="openMonth([],shareMonth)">
+                  <span>{{ tr('本月收支') }}</span>
+                  <b :class="{profit:shares.net>0,loss:shares.net<0}">{{ signed(shares.net) }}</b>
+                </button>
+              </div>
+            </div>
+            <div class="empty" v-else>
+              <time v-if="shareMonth" class="share-period" :datetime="shareMonth">{{ shareMonth }}</time>
+              {{ shareMonth?tr('该月暂无支出'):tr('请选择月份') }}
+            </div>
+          </template>
+          <template v-else>
+          <div v-if="preset===-1 || trend?.candles" class="trend-dates">
+            <input type="date" :title="tr('选择日期')" @mousedown.prevent @click.prevent="picker.open" @keydown.enter.prevent="picker.open" @keydown.alt.down.prevent="picker.open" :aria-label="tr('图表开始日期')" :value="range[0]" min="2000-01-01" max="2099-12-31" @change="changeTrendDate(0,$event.target.value)">
+            ～
+            <input type="date" :title="tr('选择日期')" @mousedown.prevent @click.prevent="picker.open" @keydown.enter.prevent="picker.open" @keydown.alt.down.prevent="picker.open" :aria-label="tr('图表结束日期')" :value="range[1]" min="2000-01-01" max="2099-12-31" @change="changeTrendDate(1,$event.target.value)">
+            <select v-if="trend?.candles || trendYear" :aria-label="tr('选择年份')"
+                    :value="trendYear" @change="selectTrendYear($event.target.value)">
+              <option value="" disabled hidden>{{ tr('选择年份') }}</option>
+              <option v-for="year in trendYears" :key="year" :value="year">{{ yearText(year) }}</option>
+            </select>
+            <button v-if="candleOrigin" class="trend-back" @click="returnToCandles">‹ {{ tr('返回') }}</button>
+          </div>
+          <small v-else class="trend-period">{{ range[0] }} ～ {{ range[1] }}　·　{{ tr('单击查看记录，拖动平移，滚轮缩放') }}</small>
+          <div v-if="trend?.candles" class="month-key">
+            <span>{{ tr('月度余额') }}</span>
+            <span class="trend-up">{{ tr('增加') }}</span>
+            <span class="trend-down">{{ tr('减少') }}</span>
+          </div>
+          <div v-else class="trend-key">
+            <span>{{ tr('合计余额') }}</span>
+            <span :title="tr('本日合计余额减去前一天合计余额，前一天无余额时按 0 计算')">{{ tr('本日收支') }}</span>
+          </div>
+          <div v-if="trend" class="plot" :style="{marginLeft:trend.leftWidth>8?(trend.leftWidth+2)+'ch':undefined,marginRight:trend.candles?'34px':trend.rightWidth>8?(trend.rightWidth+2)+'ch':undefined}" :class="{panning:dragging}" @wheel="zoom"
+               @pointerdown="startPan" @pointermove="movePointer" @pointerleave="hover=''"
+               @pointerup="endPan" @pointercancel="endPan" @lostpointercapture="endPan">
+            <div v-for="(text,i) in trend.left" class="grid-line" :style="{top:100*i/(trend.left.length-1)+'%'}">
+              <span>{{ text }}</span><span v-if="!trend.candles">{{ trend.right[i] }}</span>
+            </div>
+            <svg v-if="trend.candles" class="candles" viewBox="0 0 100 100" preserveAspectRatio="none"
+                 role="img" :aria-label="tr('月度余额')">
+              <g v-for="m in trend.candles" :key="m.month" :class="m.change>0?'trend-up':m.change<0?'trend-down':''"
+                 :opacity="m.change>0 || focusMonth===m ? 1 : 0.82">
+                <line :x1="m.x" :x2="m.x" :y1="m.highY" :y2="m.lowY" stroke="currentColor"
+                      stroke-width="1.4" vector-effect="non-scaling-stroke"/>
+                <rect :x="m.x-m.width/2" :width="m.width" :y="m.y" :height="m.height" fill="currentColor"/>
+              </g>
+            </svg>
+            <template v-else>
+              <div class="zero-line" :style="{top:trend.zero+'%'}"></div>
+              <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" :aria-label="tr('每日合计余额折线与收支柱状图，单位为日元')">
+                <rect v-for="p in trend.points" :key="p.date" :x="p.x-trend.width/2" :width="trend.width"
+                      :y="Math.min(p.bar,trend.zero)" :height="Math.abs(p.bar-trend.zero)"
+                      :class="p.change<0?'trend-down':'trend-up'" fill="currentColor" :opacity="hover===p.date?1:0.82"/>
+                <path :d="trend.line" fill="none" stroke="#125794" stroke-width="2.5"
+                      vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
+              </svg>
+              <span v-for="p in trend.points" :key="p.date" class="plot-dot"
+                    :style="{left:p.x+'%',top:p.y+'%'}" :class="{dense:trend.points.length>60}"></span>
+            </template>
+            <span v-for="tick in trend.labels" class="plot-date" :style="{left:tick.x+'%'}">{{ tick.text }}</span>
+            <template v-if="focusMonth">
+              <div class="crosshair" :style="{left:focusMonth.x+'%'}"></div>
+              <div class="point-info month-info" :class="{flip:focusMonth.x>50}" :style="{left:focusMonth.x+'%'}">
+                <b>{{ focusMonth.first }} ～ {{ focusMonth.last.slice(5) }}</b>
+                <div>{{ tr('月初余额') }}　{{ money(focusMonth.open) }}</div>
+                <div>{{ tr('月末余额') }}　{{ money(focusMonth.close) }}</div>
+                <div>{{ tr('最低余额') }}　{{ money(focusMonth.low) }}</div>
+                <div>{{ tr('最高余额') }}　{{ money(focusMonth.high) }}</div>
+                <div style="margin-top: 10px;">{{ tr('余额变化') }}　{{ signed(focusMonth.change) }}</div>
+              </div>
+            </template>
+            <template v-if="focusPoint">
+              <div class="crosshair" :style="{left:focusPoint.x+'%'}"></div>
+              <div class="point-info" :class="{flip:focusPoint.x>50}" :style="{left:focusPoint.x+'%'}">
+                <b>{{ focusPoint.date }}　{{ language === 'en' ? weekday(focusPoint.date, true) + '.' : weekday(focusPoint.date) }}</b>
+                <div>{{ tr('合计余额') }}　{{ money(focusPoint.total) }}</div>
+                <div v-if="focusPoint.change===null">{{ tr('沿用前一天余额') }}</div>
+                <div v-else>{{ tr('本日收支') }}　{{ signed(focusPoint.change) }}</div>
+              </div>
+            </template>
+          </div>
+          <div v-else class="empty">{{ !range[0]||!range[1]||range[0]>range[1]?tr('请选择有效的起止日期'):tr('此期间暂无余额记录') }}</div>
+          </template>
+        </section>
+        <section>
+          <h2>{{ tr('今日记录') }}</h2>
+          <div class="row">
+            <span>{{ tr('今日收支') }}</span>
+            <b :class="changeClass(reconciliation[today]?.change)">{{ money(reconciliation[today]?.change) }}</b>
+          </div>
+          <div class="row" v-for="x in active('other')">
+            <span>{{ x.name }}</span>
+            <b>{{ db[today]?.other[x.id]??'—' }}</b>
+          </div>
+          <button class="primary wide" @click="navigate(6)">{{ db[today]?tr('修改今日记录'):tr('记录今天') }}</button>
+        </section>
+      </div>
+    </template>
+    <section v-else-if="tab===1||tab===4" class="table">
+      <div class="table-viewport" ref="tableViewport" :key="tab">
+        <table :style="tableStyle">
+          <colgroup v-if="columnWidths.length">
+            <col v-for="(w,i) in columnWidths" :key="columnIds[i]" :style="{width:w+'px'}">
+          </colgroup>
+          <thead>
+            <tr>
+              <th v-for="a in tableColumns" :key="a.id"
+                  draggable="true" :class="dragClass('columns',a.id)"
+                  @dragstart="startDrag($event,'columns',a.id)"
+                  @dragover="dragOver($event,'columns',a.id)"
+                  @drop="drop($event,'columns')" @dragend="dragEnd">
+                {{ columnName(a) }}
+                <template v-for="(tip,id) in help">
+                  <button v-if="a.id===(id===0?'@change':'@gap')" class="info"
+                    :aria-label="tr(tip.title)+tr('说明')" :aria-describedby="hint===id?'balance-tip':undefined"
+                    @mouseenter="showHint($event,id)" @focus="showHint($event,id)"
+                    @mouseleave="hideHint" @blur="hideHint" @keydown.esc="hideHint">ⓘ</button>
+                </template>
+                <span class="column-grip" :title="tr('拖动调整列宽')"
+                      @pointerdown.prevent.stop="resizeColumn($event,a.id)"></span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(d,i) in filtered" :class="'band'+(i%2)" :key="d" :id="tab===1?'balance-'+d:undefined" @click="navigate(6,d)">
+              <td v-for="a in tableColumns" :key="a.id"
+                  :class="a.id==='@change'?changeClass(reconciliation[d].change):''">
+                <template v-if="a.id==='@date'">{{ d }}</template>
+                <template v-else-if="tab===4">{{ db[d].other[a.id]??'—' }}</template>
+                <template v-else-if="a.id==='@adjust'">{{ money(dailyAdjustment(db[d])) }}</template>
+                <b v-else-if="a.id==='@total'">{{ money(balance(db[d])) }}</b>
+                <template v-else-if="a.id==='@change'">{{ money(reconciliation[d].change) }}</template>
+                <span v-else-if="a.id==='@gap'" :class="{red:reconciliation[d].gap}">
+                  {{ money(reconciliation[d].gap) }}
+                </span>
+                <template v-else-if="a.id==='cash'&&db[d].balance.cash">{{ money(totalCash(db[d].balance.cash)) }}</template>
+                <template v-else>{{ money(db[d].balance[a.id]) }}</template>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-if="!filtered.length" class="empty">{{ tr('此期间暂无记录') }}</div>
+    </section>
+    <section v-else-if="tab===2" class="table">
+      <h2>{{ tr('共 {0} 笔',expenses.length) }} <small>{{ tr('正数为收入，负数为支出') }}</small>
+        <b class="push">{{ tr('合计') }}　<span :class="{profit:net(expenses)<0,loss:net(expenses)>0}">{{ signed(-net(expenses)) }}</span></b>
+      </h2>
+      <div class="table-viewport" ref="tableViewport" :key="tab">
+        <table :style="tableStyle">
+          <colgroup v-if="columnWidths.length">
+            <col v-for="(w,i) in columnWidths" :key="columnIds[i]" :style="{width:w+'px'}">
+          </colgroup>
+          <thead>
+            <tr>
+              <th v-for="a in tableColumns" :key="a.id"
+                  draggable="true" :class="[dragClass('columns',a.id), {'card-check':a.id==='@confirmed'}]"
+                  :aria-label="a.id==='@confirmed'?columnName(a):undefined"
+                  @dragstart="startDrag($event,'columns',a.id)"
+                  @dragover="dragOver($event,'columns',a.id)"
+                  @drop="drop($event,'columns')" @dragend="dragEnd">
+                {{ a.id==='@confirmed'?'':columnName(a) }}
+                <span class="column-grip" :title="tr('拖动调整列宽')"
+                      @pointerdown.prevent.stop="resizeColumn($event,a.id)"></span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="e in expenses" :key="e.date+':'+e.index"
+                :class="e.color==null?'band'+e.band:'marked'" :style="e.color==null?{}:expenseStyle(e.color)"
+                @click.stop="navigate(6,e.date)">
+              <td v-for="a in tableColumns" :key="a.id"
+                  :class="{'card-check':a.id==='@confirmed'}"
+                  @mouseenter="a.id==='name' && showExpenseTip($event,e.name)"
+                  @mouseleave="a.id==='name' && hideExpenseTip()">
+                <template v-if="a.id==='@confirmed'">
+                  <label v-if="e.card" @click.stop>
+                    <input type="checkbox" :checked="!!e.confirmed" :disabled="busy"
+                      :aria-label="e.date+' '+e.name+' '+tr('是否确认')"
+                      @change="confirmExpense(e.date,e.index,$event.target)">
+                  </label>
+                </template>
+                <span v-else-if="a.id==='category'" class="category-badge" :style="categoryStyles(e.category)">
+                  {{ e.category?.trim() || tr('未分类') }}
+                </span>
+                <template v-else-if="a.id==='account'">{{ label('accounts',e.account) }}</template>
+                <template v-else-if="a.id!=='amount'">{{ e[a.id] }}</template>
+                <b v-else :class="{profit:e.amount<0,loss:e.amount>0}">{{ signed(-e.amount) }}</b>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div id="expense-tip" ref="expenseTip" role="tooltip" hidden></div>
+      <div class="empty" v-if="!expenses.length">{{ tr('暂无符合条件的收支明细') }}</div>
+    </section>
+    <template v-else-if="tab===3">
+      <section class="journal" v-for="d in diaryDays" :key="d" role="button" tabindex="0"
+               @click="navigate(6,d)" @keydown.enter.self="navigate(6,d)" @keydown.space.self.prevent="navigate(6,d)">
+        <div :class="{rest:isRestDay(d)}">
+          <b>{{ d.slice(5).replace('-',' / ') }}</b>
+          <small>{{ d.slice(0,4) }} · {{ weekday(d, true) }}{{ language === 'en' ? '.' : '' }}</small>
+        </div>
+        <div>
+          <em v-for="tag in selectedDiaryTags(db[d].diary.tags)" :key="tag.id"
+              class="tag-color" :style="tagStyle(tag.id)">{{ tag.name }}</em>
+          <p>{{ db[d].diary.content }}</p>
+        </div>
+      </section>
+      <section v-if="!diaryDays.length" class="empty">{{ tr('暂无符合条件的日记') }}</section>
+    </template>
+    <template v-else-if="tab===5">
+      <div v-if="!section" class="settings menu">
+        <button v-for="item in sections" :key="item.title" @click="section=item">
+          <strong>{{ tr(item.title) }}</strong>
+          <small>{{ tr(item.summary) }}</small>
+          <span aria-hidden="true">›</span>
+        </button>
+        <button class="axis-setting" @click="openAxis" :disabled="busy">
+          <strong>{{ tr('余额图表') }}</strong>
+          <small>{{ tr('合计余额') }} · {{ axisSummary(chartLimits.balance) }}
+           　/　{{ tr('本日收支') }} · {{ axisSummary(chartLimits.change) }}</small>
+          <span aria-hidden="true">›</span>
+        </button>
+        <button @click="section=moreOptions">
+          <strong>{{ tr(moreOptions.title) }}</strong>
+          <small>{{ tr(moreOptions.summary) }}</small>
+          <span aria-hidden="true">›</span>
+        </button>
+      </div>
+      <div v-else class="trail">
+        <button v-if="subpage" class="link" @click.stop="subpage=''">‹ {{ tr('返回存款账户') }}</button>
+        <button v-else class="link" @click="section=null">‹ {{ tr('返回设定') }}</button>
+        <span aria-hidden="true">/</span>
+        <span>{{ subpage ? (subpage==='notes' ? tr('现金') : tr('补正')) : tr(section.title) }}</span>
+      </div>
+      <div v-if="section?.title===moreOptions.title" class="settings sub">
+        <div class="language-setting">
+          <strong id="language-title">{{ tr('界面语言') }}</strong>
+          <select aria-labelledby="language-title" :value="language" :disabled="busy" @change="setLanguage($event.target)">
+            <option value="zh">中文</option>
+            <option value="ja">日本語</option>
+            <option value="en">English</option>
+          </select>
+        </div>
+        <div class="language-setting">
+          <strong>{{ tr('备份数据') }}</strong>
+          <button :disabled="busy" @click="manageBackup('backup')">{{ tr('创建备份') }}</button>
+        </div>
+        <div class="language-setting">
+          <strong>{{ tr('恢复备份') }}</strong>
+          <button :disabled="busy" @click="manageBackup('versions')">{{ tr('选择版本') }}</button>
+        </div>
+        <div class="language-setting delete-backup">
+          <strong>{{ tr('删除备份') }}</strong>
+          <button class="backup-danger" :disabled="busy" @click="manageBackup('deleteVersions')">{{ tr('选择版本') }}</button>
+        </div>
+        <div class="language-setting delete-backup reset-data">
+          <strong>{{ tr('初始化') }}</strong>
+          <button class="backup-danger" :disabled="busy" @click="resetData">{{ tr('清空数据') }}</button>
+        </div>
+      </div>
+      <div v-else-if="section" class="settings" :class="{sub:settingsPages.length===1}">
+        <section v-for="k in settingsPages" :key="k">
+          <h2>{{ tr(groups[k]) }}<button class="link push" @click="edit(k)">＋ {{ tr('新增') }}</button>
+          </h2>
+          <div v-for="x in settingsRows(k)" :key="x.id" class="row sortable"
+               tabindex="0" @click="openSetting(k,x)" @keydown.enter.self="openSetting(k,x)"
+               draggable="true" :class="[dragClass(k,x.id),{'child-row':k==='categories' && x.parentId}]"
+               @dragstart="startDrag($event,k,x.id)" @dragend="dragEnd"
+               @dragover="dragOver($event,k,x.id)" @drop="drop($event,k)">
+            <span class="grip" :aria-label="tr('拖动排序')">⠿</span>
+            <em v-if="k==='tags'" class="tag-color" :style="tagStyle(x.id)">{{ x.name }}</em>
+            <span v-else-if="k==='categories'" class="category-name">
+              <i class="chart-dot" :style="categoryStyles(x.name)"></i>{{ x.name }}
+            </span>
+            <span v-else-if="k==='presets'" class="preset-name">{{ x.name }}
+              <small>
+                <span class="category-badge" :style="categoryStyles(x.category)">{{ x.category || tr('未分类') }}</span>
+                <span v-if="isIncome(x.category)" class="income-badge">{{ tr('收入') }}</span>
+                · {{ label('accounts',x.account) }} · {{ money(x.amount) }}
+              </small>
+            </span>
+            <span v-else>{{ k==='notes'?money(x.id)+' · ':'' }}{{ k==='notes'||(k==='accounts'&&['cash','@adjust'].includes(x.id))?tr(x.name):x.name }}</span>
+            <small v-if="k==='categories'&&isIncome(x.name)">{{ tr('收入') }}</small>
+            <small v-else-if="k==='categories'&&isDining(x.name)">{{ tr('饮食') }}</small>
+            <small v-if="k==='accounts'&&x.isCreditCard">{{ tr('信用卡') }}</small>
+            <template v-if="k==='accounts'&&x.id==='@adjust'">
+              <small>{{ tr('固定项') }}</small>
+              <button class="link push" @click.stop="subpage='adjustments'">{{ tr('管理补正') }} ›</button>
+            </template>
+            <template v-else-if="k==='accounts'&&x.id==='cash'">
+              <small>{{ tr('固定项') }}</small>
+              <button class="link push" @click.stop="subpage='notes'">{{ tr('现金面值') }} ›</button>
+            </template>
+            <template v-else>
+              <button v-if="k==='categories' && !x.parentId" class="link push add-child"
+                      @click.stop="edit(k,undefined,x)">＋ {{ tr('子类别') }}</button>
+              <button class="link red" :class="{push:k!=='categories'||x.parentId}" @click.stop="removeItem(k,x)">{{ tr('删除') }}</button>
+            </template>
+          </div>
+
+          <small v-if="!active(k).length">{{ tr('尚未设置项目') }}</small>
+        </section>
+      </div>
+      <small v-if="!section" class="folder">
+        <button aria-haspopup="dialog" @click="dialog='about'">About</button>
+        <!-- <span>{{ versionLabel }}</span> -->
+      </small>
+    </template>
+    <div class="editor" v-else @keydown.enter="nextNumber">
+      <section>
+        <h2>{{ tr('当前余额') }}</h2>
+        <label class="field" v-for="a in entries('accounts')">{{ a.id==='cash'?tr('现金'):a.name }}
+          <button v-if="a.id==='cash'" class="soft" :title="tr('清点现金')" :aria-label="tr('清点现金')" @click="openCash">
+            <output :aria-label="tr('现金')">{{ money(totalCash(form.balance.cash??previous.cash) ?? 0) }}</output>
+            <span aria-hidden="true">›</span>
+          </button>
+          <input
+            v-else
+            type="text"
+            inputmode="decimal"
+            :value="balanceText(form.balance[a.id])"
+            :placeholder="balanceText(previous[a.id])"
+            @beforeinput="beforeBalanceInput"
+            @input="editBalance($event, a.id)"
+            @compositionend="editBalance($event, a.id)"
+          >
+        </label>
+        <div class="field">
+          {{ tr('补正') }}
+          <button class="soft" :title="tr('编辑补正')" :aria-label="tr('编辑补正')" @click="openAdjustments">
+            <output :aria-label="tr('补正')">{{ money(dailyAdjustment(form)) }}</output>
+            <span aria-hidden="true">›</span>
+          </button>
+        </div>
+        <div class="balance-preview">
+          <span>{{ tr('合计') }}</span>
+          <output :aria-label="tr('余额合计')">{{ money(draftBalance) }}</output>
+          <span>{{ tr('本日收支') }}
+            <button type="button" class="info" :aria-label="tr(help[0].title)+tr('说明')" :aria-describedby="hint===0?'balance-tip':undefined"
+                    @mouseenter="showHint($event,0)" @focus="showHint($event,0)"
+                    @mouseleave="hideHint" @blur="hideHint" @keydown.esc="hideHint">ⓘ</button>
+          </span>
+          <output :aria-label="tr('本日收支')" :class="changeClass(draftReconciliation.change)">
+            {{ money(draftReconciliation.change) }}
+          </output>
+          <span>{{ tr('收支差额') }}
+            <button type="button" class="info" :aria-label="tr(help[1].title)+tr('说明')" :aria-describedby="hint===1?'balance-tip':undefined"
+                    @mouseenter="showHint($event,1)" @focus="showHint($event,1)"
+                    @mouseleave="hideHint" @blur="hideHint" @keydown.esc="hideHint">ⓘ</button>
+          </span>
+          <output :aria-label="tr('收支差额')" :class="{red:draftReconciliation.gap}">
+            {{ money(draftReconciliation.gap) }}
+          </output>
+        </div>
+        <hr style="margin-top: 30px;">
+        <h2>{{ tr('其他记录') }}</h2>
+        <label v-for="x in entries('other')" class="field">{{ x.name }}<input inputmode="decimal" v-model="form.other[x.id]" :placeholder="String(previousOther[x.id]??'')">
+        </label>
+      </section>
+      <div class="stack">
+        <section>
+          <h2>{{ tr('本日收支明细') }} <small class="push">{{ tr('本日合计') }}</small>
+            <b class="daily-total" :class="changeClass(draftTotal===null ? null : -draftTotal)">{{ money(draftTotal) }}</b>
+          </h2>
+          <div class="spend spend-heading">
+            <span></span>
+            <small v-for="h in [tr('收支项目'),tr('类别'),tr('付款账户'),tr('金额（¥）'),'']">{{ h }}</small>
+          </div>
+          <div class="spend expense-line" v-for="({id,entry:e},i) in draftRows" :key="id"
+               :class="[expenseSort.dragClass('daily',id),{marked:e.color!=null}]"
+               :style="e.color==null?{}:expenseStyle(e.color)"
+               @dragover="expenseSort.dragOver($event,'daily',id)" @drop="expenseSort.drop($event,'daily')">
+            <span class="expense-grip" draggable="true" :title="tr('拖动排序')"
+                  @dragstart="expenseSort.startDrag($event,'daily',id)" @dragend="expenseSort.dragEnd">⠿</span>
+            <textarea class="expense-name" rows="1" :aria-label="tr('收支项目')" v-model="e.name"></textarea>
+            <div class="category" :class="{income:isIncome(e.category)}">
+              <input
+                :aria-label="tr('类别')"
+                role="combobox"
+                autocomplete="off"
+                :aria-expanded="opened===i"
+                :aria-controls="opened===i?'categories':undefined"
+                :aria-activedescendant="opened===i&&cursor>=0?'cat-'+cursor:undefined"
+                readonly
+                :value="e.category"
+                @click="opened===i ? collapse() : expand(i,$event.target)"
+                @blur="collapse"
+                @keydown="keys($event,i,e)"
+              >
+              <span class="category-badge"
+                    aria-hidden="true" :style="categoryStyles(e.category)">{{ e.category?.trim() || tr('未分类') }}</span>
+              <span v-if="isIncome(e.category)" class="income-badge" :aria-label="tr('收入类型')">{{ tr('收') }}</span>
+              <div
+                v-if="opened===i"
+                id="categories"
+                class="choices"
+                :class="{above}"
+                role="listbox"
+              >
+                <button
+                  type="button"
+                  role="option"
+                  tabindex="-1"
+                  v-for="(c,j) in categoryOptions"
+                  :id="'cat-'+j"
+                  :class="{highlight:cursor===j, 'child-option':parentName(c)}" :title="parentName(c)"
+                  :aria-selected="e.category===c"
+                  @mousedown.prevent
+                  @click="choose(e,c)"
+                >
+                  <span class="category-badge" :style="categoryStyles(c)">{{ c || tr('未分类') }}</span>
+                  <span v-if="isIncome(c)" class="income-badge">{{ tr('收入') }}</span>
+                </button>
+              </div>
+            </div>
+            <select :aria-label="tr('付款账户')" v-model="e.account" @change="delete e.confirmed">
+              <option v-for="a in entries('accounts')" :value="a.id">{{ a.id==='cash'?tr('现金'):a.name }}</option>
+            </select>
+            <input
+              :aria-label="tr('金额')"
+              type="text" inputmode="decimal" autocomplete="off" spellcheck="false"
+              :title="tr('输入金额或算式，例如 =1200+350*2')"
+              v-model="e.amount" @input="delete e.confirmed"
+              @keydown.enter="finishAmount(e,$event)" @change="finishAmount(e)" @blur="finishAmount(e)"
+            >
+            <button class="color-dot" :aria-label="tr('标记背景色')" :title="tr('标记背景色')" @click="editColor(e)">
+              <span :style="e.color==null?{}:{background:'var(--tag-ink)'}"></span>
+            </button>
+            <button class="link red" @click="form.expenses.splice(i,1)">{{ tr('删除') }}</button>
+          </div>
+          <div class="expense-actions">
+            <small v-if="draftTotal===null" class="red">{{ tr('请检查金额或算式') }}　</small>
+            <small v-else>{{ tr('正数为支出，负数为收入。支持算式，如 =1200+350') }}　</small>
+            <div class="expense-buttons">
+              <button class="expense-add" @click="addExpense" :disabled="!active('accounts').length">＋ {{ tr('添加明细') }}</button>
+              <button class="preset-add" @click="dialog='presets'">＋ {{ tr('添加预设') }}</button>
+            </div>
+          </div>
+          <small v-if="!active('accounts').length"> {{ tr('请先设置付款账户') }}</small>
+        </section>
+        <section>
+          <h2>{{ tr('日记') }}
+            <label class="rest-toggle">
+              <input type="checkbox" v-model="form.diary.restDay">{{ tr('是否休息日') }}
+            </label>
+          </h2>
+          <textarea class="diary-content" v-model="form.diary.content" :placeholder="tr('今天有什么想记下的？')"></textarea>
+          <div class="diary-tag-rows">
+            <div v-for="row in diaryTagRows" :key="row.title" class="tags" :class="{'selected-tags':row.selected}">
+              <small>{{ tr(row.title) }}</small>
+              <div class="tag-buttons">
+                <button v-for="x in row.items" :key="x.id" class="tag-color"
+                        :style="tagStyle(x.id)" :aria-pressed="row.selected"
+                        @click="toggle(x.id)">{{ x.name }}</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+    <TransitionGroup v-if="!dialog" :key="tab" tag="div"
+                     name="action-slide" class="floating-actions">
+      <button v-if="tab===6" key="return" class="return-record" @click="returnFromEditor()" :disabled="busy">
+        {{ tr('返回') }}
+      </button>
+      <button v-if="tab===6" key="save" class="primary save-record" title="Ctrl+S" @click="save" :disabled="busy">
+        <span>{{ tr('保存记录') }}</span>
+      </button>
+      <button v-if="showBackToTop" key="top" class="back-to-top primary" @click="backToTop">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"
+             fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 2h10M3 9l5-5 5 5M8 4v10"/>
+        </svg>
+        <span>{{ tr('回到顶部') }}</span>
+      </button>
+    </TransitionGroup>
+    <div v-if="[1,2,4].includes(tab)" ref="bottomScroll" class="bottom-scroll"
+         tabindex="0" role="region" :aria-label="tr('表格横向滚动条')">
+      <div></div>
+    </div>
+  </main>
+  <div v-if="tab===5 || tab===6" role="status" aria-atomic="true" class="bottom-notice">
+    <Transition name="notice-slide">
+      <span v-if="noticeText">{{ noticeText }}<small v-if="noticePath">{{ noticePath }}</small></span>
+    </Transition>
+  </div>
+  <div popover="auto" ref="panel" class="calendar-panel" role="dialog"
+       :aria-label="picker.monthly?tr('选择月份'):tr('选择日期')">
+    <div class="calendar-heading">
+      <button :disabled="!picker.back" @click="picker.step(-1)" :aria-label="tr('上一页')">‹</button>
+      <div v-for="menu in picker.menus" :key="menu.key" class="calendar-menu">
+        <button type="button" class="calendar-trigger" :class="menu.key+'-trigger'"
+                :aria-label="tr(menu.label)" aria-haspopup="listbox" :aria-expanded="picker.expanded===menu.key"
+                @click="picker.toggleMenu(menu.key)" @blur="picker.closeMenu"
+                @keydown="picker.menuKey($event,menu.key)">
+          {{ menu.key==='year'?yearText(menu.value):monthText(menu.value) }} ▾
+        </button>
+        <div v-if="picker.expanded===menu.key" role="listbox" :aria-label="menu.key==='year'?tr('选择年份'):tr('选择月份')"
+             class="calendar-list" :class="menu.key+'-list'" @mousedown.prevent>
+          <div v-for="option in menu.options" :key="option" role="option" :aria-selected="option===menu.value"
+               :class="{highlight:option===picker.highlight}" @click="picker.selectOption(option)">
+            {{ menu.key==='month'?monthText(option):option }}
+          </div>
+        </div>
+      </div>
+      <button :disabled="!picker.forward" @click="picker.step(1)" :aria-label="tr('下一页')">›</button>
+    </div>
+    <div class="calendar-grid" :class="{months:picker.monthly}">
+      <template v-if="!picker.monthly">
+        <small v-for="day in weekdays()">{{ day }}</small>
+      </template>
+      <button v-for="cell in picker.cells" :key="cell.value" :style="cell.style"
+              :disabled="cell.value<picker.min || cell.value>picker.max"
+              :aria-label="cell.value" :aria-pressed="cell.value===picker.selected"
+              @click="picker.choose(cell.value)">{{ cell.label }}</button>
+    </div>
+    <button class="calendar-now" :disabled="picker.today<picker.min || picker.today>picker.max"
+            @click="picker.choose(picker.today)">{{ picker.monthly?tr('本月'):tr('今天') }}</button>
+  </div>
+  <Transition name="modal-fade">
+  <div class="shade" v-if="dialog" v-on="shadeEvents" @keydown.esc="!busy && (dialog='')">
+    <section v-if="dialog==='about'" class="modal about-app" role="dialog" aria-modal="true"
+             :aria-label="tr('关于')" @vue:mounted="$event.el.querySelector('.primary').focus()">
+      <img src="diary.ico" width="64" height="64" alt="">
+      <small>{{ versionLabel }}</small>
+      <p>
+        <span>Copyright © 2026</span>
+        <a href="https://github.com/ApricotLemonTea" target="_blank" rel="noopener noreferrer">ApricotLemonTea</a>
+      </p>
+      <button class="license-link" @click="dialog='license'">License · GPL 3.0</button>
+      <button class="primary" @click="dialog=''">{{ tr('关闭') }}</button>
+    </section>
+    <section v-else-if="dialog==='license'" class="modal license-view" role="dialog" aria-modal="true"
+             aria-labelledby="license-title" @keydown.esc.stop="dialog='about'"
+             @vue:mounted="$event.el.querySelector('pre').focus()">
+      <h2 id="license-title">License · GPL 3.0</h2>
+      <pre lang="en" tabindex="0">{{ licenseText }}</pre>
+      <footer>
+        <button class="push" @click="dialog='about'">{{ tr('返回') }}</button>
+        <button class="primary" @click="dialog=''">{{ tr('关闭') }}</button>
+      </footer>
+    </section>
+    <form v-else-if="dialog==='axis'" class="modal axis-form" @submit.prevent="saveAxis">
+      <h2>{{ tr('余额图表') }} · {{ tr('纵轴设置') }}</h2>
+      <fieldset v-for="axis in axisSpecs" :key="axis.id" :data-axis="axis.id">
+        <legend>{{ tr(axis.title) }}</legend>
+        <div class="axis-modes">
+          <label><input type="radio" :name="axis.id" v-model="axisDraft[axis.id].auto" :value="true">{{ tr('自动调整') }}</label>
+          <label><input type="radio" :name="axis.id" v-model="axisDraft[axis.id].auto" :value="false">{{ tr('手动设置') }}</label>
+        </div>
+        <div class="axis-limits">
+          <label>{{ tr('下限') }} (¥)
+            <input inputmode="decimal" v-model="axisDraft[axis.id].min" :disabled="axisDraft[axis.id].auto">
+          </label>
+          <label>{{ tr('上限') }} (¥)
+            <input inputmode="decimal" v-model="axisDraft[axis.id].max" :disabled="axisDraft[axis.id].auto">
+          </label>
+        </div>
+      </fieldset>
+      <footer>
+        <button type="button" class="link" @click="fillAxis(true)">{{ tr('恢复默认') }}</button>
+        <button type="button" class="push" @click="dialog=''" :disabled="busy">{{ tr('取消') }}</button>
+        <button class="primary" :disabled="busy">{{ tr('保存') }}</button>
+      </footer>
+    </form>
+    <section v-else-if="dialog==='expenseColor'" class="modal color-picker">
+      <h2>{{ tr('背景色设定') }}</h2>
+      <div class="chart-color">
+        <label>{{ tr('自定义颜色') }}<input type="color" :value="expenseColor" @input="setPickerColor($event.target.value)"></label>
+        <input class="hex-color" type="text" v-model="hexInput" placeholder="#RRGGBB"
+               :aria-label="tr('十六进制颜色')" :aria-invalid="hexBlurred && invalidHex" spellcheck="false"
+               autocomplete="off" @focus="hexBlurred=false; $event.target.select()" @blur="finishHexInput">
+      </div>
+      <small v-if="hexBlurred && invalidHex" class="hex-error">{{ tr('请输入六位十六进制颜色，例如 #12AB34。') }}</small>
+      <div class="swatches">
+        <button v-for="c in chartPalette" :key="c" :aria-label="tr('选择颜色')+' '+c"
+                :aria-pressed="expenseColor===c" :style="{background:c}" @click="chooseColor(c)">
+          {{ expenseColor===c?'✓':'' }}
+        </button>
+      </div>
+      <footer>
+        <button @click="chooseColor()">{{ tr('恢复默认') }}</button>
+        <button class="push" @click="dialog=''">{{ tr('取消') }}</button>
+        <button class="primary" :disabled="invalidHex" @click="chooseColor(expenseColor)">{{ tr('确定') }}</button>
+      </footer>
+    </section>
+    <section v-else-if="dialog==='backups' || dialog==='deleteVersions'" class="modal list-modal">
+      <h2>{{ tr(dialog==='deleteVersions' ? '删除备份' : '恢复备份') }}</h2>
+      <div class="modal-list">
+        <p v-if="!backupVersions.length">{{ tr(dialog==='deleteVersions' ? '暂无可删除的备份。' : '暂无可恢复的备份。') }}</p>
+        <template v-for="id in backupVersions" :key="id">
+          <label v-if="dialog==='deleteVersions'" class="preset-option backup-choice">
+            <input type="checkbox" v-model="selectedBackups" :value="id" :disabled="busy">
+            <span>{{ backupTime(id) }}
+              <small>{{ tr(id.includes('_auto_') ? '恢复前自动备份' : '手动备份') }}</small>
+            </span>
+          </label>
+          <button v-else class="preset-option" :disabled="busy" @click="manageBackup('restore',id)">
+            <span>{{ backupTime(id) }}
+              <small>{{ tr(id.includes('_auto_') ? '恢复前自动备份' : '手动备份') }}</small>
+            </span>
+          </button>
+        </template>
+      </div>
+      <footer>
+        <button class="push" :disabled="busy" @click="dialog=''">{{ tr('取消') }}</button>
+        <button v-if="dialog==='deleteVersions'" class="delete-selected backup-danger"
+                :disabled="busy || !selectedBackups.length" @click="manageBackup('deleteBackup')">
+          {{ tr('删除所选（{0}）',selectedBackups.length) }}
+        </button>
+      </footer>
+    </section>
+    <section v-else-if="dialog==='presets'" class="modal list-modal">
+      <h2>{{ tr('添加预设') }}</h2>
+      <div class="modal-list">
+        <p v-if="!active('presets').length">{{ tr('暂无预设，请在【设定】的【收支预设】中新增。') }}</p>
+        <button class="preset-option" v-for="p in active('presets')" @click="appendPreset(p)">
+          <span>{{ p.name }}
+            <small>
+              <span class="category-badge" :style="categoryStyles(p.category)">{{ p.category?.trim() || tr('未分类') }}</span>
+              <span v-if="isIncome(p.category)" class="income-badge">{{ tr('收入') }}</span>
+              · {{ label('accounts',p.account) }}
+            </small>
+          </span>
+          <b>{{ money(p.amount) }}</b>
+        </button>
+      </div>
+      <footer><button class="push" @click="dialog=''">{{ tr('取消') }}</button></footer>
+    </section>
+    <section v-else-if="dialog==='adjustments'" class="modal list-modal" @keydown.enter="nextNumber">
+      <h2>{{ tr('补正') }} <b class="push">{{ money(adjustmentPreview) }}</b></h2>
+      <div class="modal-list">
+        <small v-if="adjustmentDraft.length">{{ tr('正数增加余额，负数减少余额，留空按 0 计算。') }}</small>
+        <small v-else>{{ tr('请先在【设定】的【余额总览】中新增补正项目。') }}</small>
+        <label class="field" v-for="row in adjustmentDraft" :key="row.id">
+          {{ row.name }}
+          <input type="number" step="0.01" placeholder="0" v-model="row.amount">
+        </label>
+      </div>
+      <footer>
+        <button class="link" v-if="adjustmentDraft.length"
+                @click="adjustmentDraft.forEach(row => row.amount=0)">{{ tr('全部清零') }}</button>
+        <button class="push" @click="dialog=''">{{ tr('取消') }}</button>
+        <button class="primary" @click="confirmAdjustments">{{ tr('确认') }}</button>
+      </footer>
+    </section>
+    <section v-else-if="dialog==='cash'" class="modal list-modal" @keydown.enter="nextNumber">
+      <h2>{{ tr('清点现金') }} <b class="push">{{ money(totalCash(cash)) }}</b>
+      </h2>
+      <div class="modal-list">
+        <div class="row" v-for="x in faces">
+          <span>{{ tr(x.name) }}　{{ money(x.id) }}</span>
+          <button class="push" @click="cash[x.id]=Math.max(0,Number(cash[x.id]||0)-1)">−</button>
+          <input
+            type="number"
+            min="0"
+            step="1"
+            placeholder="0"
+            v-model="cash[x.id]"
+          >
+          <button @click="cash[x.id]=Number(cash[x.id]||0)+1">＋</button>{{ language==='en'?'':(x.name==='纸币'?tr('张'):tr('枚')) }}<b>{{ money(Number(x.id)*Number(cash[x.id]||0)) }}</b>
+        </div>
+        <small v-if="!faces.length">{{ tr('请先在设定中新增现金面值。') }}</small>
+      </div>
+      <footer>
+        <button class="link" @click="cash={}">{{ tr('全部清零') }}</button>
+        <button class="push" @click="dialog=''">{{ tr('取消') }}</button>
+        <button class="primary" @click="confirmCash">{{ tr('确认') }}</button>
+      </footer>
+    </section>
+    <form
+      novalidate
+      v-else
+      @submit.prevent="!invalidHex && update(false)"
+      class="modal"
+    >
+      <h2>{{ editId?tr('编辑'):tr('新增') }} · {{ tr(groups[group]) }}</h2>
+      <template v-if="group==='notes'">
+        <label class="field">{{ tr('面值') }}<input v-model="face" inputmode="numeric">
+        </label>
+        <label class="field">{{ tr('类型') }}<select v-model="name">
+            <option value="纸币">{{ tr('纸币') }}</option>
+            <option value="硬币">{{ tr('硬币') }}</option>
+          </select>
+        </label>
+      </template>
+      <label class="field" v-else>{{ tr('名称') }}<input v-model="name" maxlength="40" required>
+      </label>
+      <label v-if="group==='accounts'" class="card-setting">
+        <input type="checkbox" v-model="cardSetting">{{ tr('是否为信用卡') }}
+      </label>
+      <label v-if="group==='categories'" class="field">{{ tr('父类别') }}
+        <select class="category-parent" v-model="categoryParentId" :disabled="parentIds.has(editId)"
+                @change="setPickerColor(chartColor); hexBlurred=false">
+          <option value="">{{ tr('无（一级类别）') }}</option>
+          <option v-for="p in parentOptions" :key="p.id" :value="p.id">{{ p.name }}</option>
+        </select>
+      </label>
+      <div v-if="group==='categories'" class="category-types" role="radiogroup" :aria-label="tr('类别类型')">
+        <label v-for="kind in categoryKinds" :key="kind.id">
+          <input type="radio" name="categoryType" :value="kind.id" :disabled="!!selectedParent"
+                 :checked="effectiveKind===kind.id" :aria-label="tr(kind.aria)" @change="categoryType=kind.id">
+          {{ tr(kind.label) }}
+        </label>
+      </div>
+      <small v-if="group==='categories' && !selectedParent">{{ tr('饮食类型计入本月饮食支出，收入类型不计入月度支出。') }}</small>
+      <div v-if="group==='categories' && selectedParent" class="inherited-color">
+        {{ tr('颜色和类型继承自') }}
+        <span class="category-badge" :style="categoryStyles(selectedParent.name)">{{ selectedParent.name }}</span>
+      </div>
+      <div v-else-if="group==='categories'||group==='tags'">
+        <div class="chart-color">
+          <label>{{ tr('颜色') }}
+            <input type="color" :value="chartPreview" @input="setPickerColor($event.target.value)">
+          </label>
+          <input class="hex-color" type="text" v-model="hexInput" placeholder="#RRGGBB"
+                 :aria-label="tr('十六进制颜色')" :aria-invalid="hexBlurred && invalidHex" spellcheck="false"
+                 autocomplete="off" @focus="hexBlurred=false; $event.target.select()" @blur="finishHexInput">
+          <button class="push" type="button" :disabled="!chartColor && !invalidHex" @click="setPickerColor('')">{{ tr('恢复默认') }}</button>
+        </div>
+        <small v-if="hexBlurred && invalidHex" class="hex-error">{{ tr('请输入六位十六进制颜色，例如 #12AB34。') }}</small>
+        <div class="swatches">
+          <button v-for="c in chartPalette" :key="c" type="button" :aria-label="tr('选择颜色')+' '+c"
+                  :aria-pressed="chartPreview===c" :style="{background:c}" @click="setPickerColor(c)">
+            {{ chartPreview===c?'✓':'' }}
+          </button>
+        </div>
+      </div>
+      <template v-if="group==='presets'">
+        <div class="field">{{ tr('类别') }}
+          <div class="category" :class="{income:isIncome(presetDraft.category)}">
+            <input readonly role="combobox" :aria-label="tr('类别')" :value="presetDraft.category"
+                   :aria-expanded="opened===0" :aria-controls="opened===0?'categories':undefined"
+                   :aria-activedescendant="opened===0&&cursor>=0?'cat-'+cursor:undefined"
+                   @click="opened===0 ? collapse() : expand(0,$event.target)"
+                   @blur="collapse" @keydown="keys($event,0,presetDraft)">
+            <span class="category-badge" aria-hidden="true" :style="categoryStyles(presetDraft.category)">
+              {{ presetDraft.category || tr('未分类') }}
+            </span>
+            <span v-if="isIncome(presetDraft.category)" class="income-badge" :aria-label="tr('收入类型')">{{ tr('收') }}</span>
+            <div v-if="opened===0" id="categories" class="choices" :class="{above}" role="listbox">
+              <button v-for="(c,j) in categoryOptions" :key="c" :id="'cat-'+j" type="button"
+                      role="option" tabindex="-1" :class="{highlight:cursor===j, 'child-option':parentName(c)}" :title="parentName(c)"
+                      :aria-selected="presetDraft.category===c" @mousedown.prevent @click="choose(presetDraft,c)">
+                <span class="category-badge" :style="categoryStyles(c)">{{ c || tr('未分类') }}</span>
+                <span v-if="isIncome(c)" class="income-badge">{{ tr('收入') }}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <label class="field">{{ tr('付款账户') }}
+          <select v-model="presetAccount">
+            <option v-for="a in active('accounts')" :value="a.id">{{ a.id==='cash'?tr('现金'):a.name }}</option>
+          </select>
+        </label>
+        <label class="field">{{ tr('金额（¥）') }}<input v-model="amount" type="number" step="0.01"></label>
+        <small>{{ tr('正数为支出，负数为收入。留空时请在记录中填写金额。') }}</small>
+      </template>
+      <footer>
+        <button type="button" class="push" @click="dialog=''">{{ tr('取消') }}</button>
+        <button class="primary" :disabled="busy || invalidHex">{{ tr('保存') }}</button>
+      </footer>
+    </form>
+  </div>
+  </Transition>
+  <aside
+    v-if="hint>=0"
+    id="balance-tip"
+    role="tooltip"
+    :style="position"
+  >
+    <strong>{{ tr(help[hint].title) }}</strong>
+    <div v-for="line in help[hint].lines">{{ tr(line) }}</div>
+  </aside>
+</template>
