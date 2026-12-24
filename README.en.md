@@ -4,6 +4,9 @@
 
 Diary is a local Windows app for keeping a journal and tracking your money. Count cash, record transactions and write about your day on one screen. Add your own daily measures, such as steps or hours of sleep. Charts on the home page show how your balance changes and where your money goes each month.
 
+## [↓ Download the latest release (Windows x64)](https://github.com/ApricotLemonTea/Simple-Diary/releases/latest)
+<br>
+
 [▶ Watch the demo](docs/Diary-v1.0-demo.mp4) (1 min 16 sec · MP4 · about 3 MB)
 
 Follow a lunch purchase from entry to a year of balance history. The video uses sample data and Chinese captions, with no audio.

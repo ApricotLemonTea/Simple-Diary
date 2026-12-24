@@ -4,6 +4,9 @@
 
 一款在 Windows 本地运行的记账和日记应用。每天可以在同一页清点余额、记录收支、写日记，也可以添加步数、睡眠时长等自定义项目。首页用图表展示余额变化和每月支出去向。
 
+## [↓ 下载最新版本 (Windows x64)](https://github.com/ApricotLemonTea/Simple-Diary/releases/latest)
+<br>
+
 [▶ 观看功能演示](docs/Diary-v1.0-demo.mp4)（1 分 16 秒 · MP4 · 约 3 MB）
 
 从记录一笔午餐支出到回看一年的余额变化。视频全程使用模拟数据，配有中文字幕，无声。
