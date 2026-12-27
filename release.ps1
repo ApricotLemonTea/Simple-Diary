@@ -23,6 +23,11 @@ $runtime = @(
     'ui/style.css'
     'ui/diary.ico'
 )
+$readmes = @(
+    'README.md'
+    'README.ja.md'
+    'README.en.md'
+)
 $licenses = @(
     'LICENSE'
     'licenses/Microsoft-LICENSE.txt'
@@ -40,7 +45,7 @@ try {
     # Only ship explicitly named files. Never scan data or the working tree.
     $archive = [IO.Compression.ZipFile]::Open($zip, 'Create')
     try {
-        foreach ($name in ($runtime + $licenses)) {
+        foreach ($name in ($runtime + $licenses + $readmes)) {
             $root = if ($runtime -contains $name) { $stage } else { $PSScriptRoot }
             $file = Join-Path $root $name
             if ((Get-Item -LiteralPath $file).Length -eq 0) { throw "Empty file: $name" }
